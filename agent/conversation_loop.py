@@ -1463,7 +1463,6 @@ class _LoopState:
     _should_review_memory: Any
     _plugin_user_context: Any
     _ext_prefetch_cache: Any
-    _turn_recall: Any
     _spoken_reply_note: Any
     # Turn-scoped state (rebound by the phases).
     messages: Any
@@ -1528,6 +1527,9 @@ class _LoopState:
     api_duration: Any = None
     assistant_message: Any = None
     _iteration_budget_charged: bool = False
+    # The turn's recall-visibility state: the live builder always seeds TurnContext.turn_recall (_CTX_FIELDS).
+    # Last and optional so a keyword builder that predates it keeps working: None judges each request afresh.
+    _turn_recall: Any = None
 
 
 # _LoopState fields seeded from TurnContext (same name minus the leading underscore).
