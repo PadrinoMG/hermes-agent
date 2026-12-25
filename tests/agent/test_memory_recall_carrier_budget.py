@@ -93,6 +93,34 @@ def test_a_stamp_with_only_plugin_context_gets_the_block_before_it_at_the_budget
     assert _row(turn)["api_content"] == compose_user_api_content(ask, A, PLUGIN * 40)
 
 
+def _count_restamps(monkeypatch) -> list[str]:
+    from agent import turn_context
+
+    calls: list[str] = []
+    real = turn_context._restamp_turn_row
+    monkeypatch.setattr(turn_context, "_restamp_turn_row", lambda agent, msg, composed, recall="": calls.append(recall) or
+                        real(agent, msg, composed, recall))
+    return calls
+
+
+def test_the_row_is_rewritten_only_when_a_fact_is_missing(monkeypatch):
+    calls = _count_restamps(monkeypatch)  # a committed row would take one CAS write per rewrite
+    turn, _ = _midturn_checkpoint(_ask(1))
+    assert calls == []  # the turn start's stamp carries everything the first request needs
+    turn.responses_input()
+    turn.responses_input()
+    assert calls == [RECALL]  # once, after the checkpoint; the retry reuses the stamp
+
+
+def test_a_selecting_engine_turn_never_rewrites_its_full_stamp(monkeypatch):
+    calls = _count_restamps(monkeypatch)
+    with patch("agent.conversation_loop._engine_overrides_hook", lambda _engine, hook: hook == "select_context"):
+        turn = _Codex([], RECALL, "short ask")
+        assert _user_blocks(turn.responses_input())[-1] == [RECALL]  # judge off: the full recall at turn start
+        turn.responses_input()
+    assert calls == []
+
+
 def test_without_a_checkpoint_the_older_copy_still_deduplicates():
     older = _Codex([], A, "OLDER ASK: router-7 drops on 5 GHz")
     older.responses_input()
