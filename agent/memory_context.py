@@ -530,6 +530,36 @@ def _recall_block_body(raw_context: str) -> str:
     return _drop_repeated_recall_lines(sanitize_context(raw_context))
 
 
+def extend_owned_recall(message: Mapping[str, Any], api_content: str, recall: str, missing: str) -> tuple[str, str]:
+    """``api_content`` (the current row's stamp) carrying ``missing`` too, and the recall its block now injects.
+
+    The facts go INTO Hermes' own block, rewritten in place as one block: the recall's facts the stamp showed or
+    ``missing`` adds, in the recall's own order (all of them: exactly the bytes full injection writes). A second
+    fenced block would repeat the fence and system note, so a carrier the retention budget admits whole as one
+    combined block (``native_compaction.prune_pre_checkpoint_items`` keeps a boundary item's head) could lose the
+    appended facts. The owned block is the fence right after the user's content (where the stamp composes it) whose
+    body this row's provenance attests; the user's text and the plugin context after the block keep their bytes. A
+    stamp of the content and plugin context only (the turn start left every fact out) gets the block where full
+    injection composes it, before that context: appended after it, the block would be the part a head-first cut drops.
+    Any other stamp (another writer's bytes) is only ever extended, as before."""
+    content = message.get("content")
+    prefix = content + "\n\n" if isinstance(content, str) else None
+    if not (prefix and api_content.startswith(prefix)):
+        return compose_user_api_content(api_content, missing, "") or api_content, missing
+    owned, rest = _RECALL_BLOCK_RE.match(api_content, len(prefix)), api_content[len(prefix):]
+    if owned is None and not rest.startswith("<memory-context>"):
+        return prefix + build_memory_context_block(missing) + ("\n\n" + rest if rest else ""), missing
+    if owned is None or _recall_digest(owned.group(1)) not in recall_origin_digests(message):
+        return compose_user_api_content(api_content, missing, "") or api_content, missing
+    paths = _PathIds()
+    full = _recall_block_body(recall)
+    keep = _keyed_recall_lines(owned.group(1), paths) | _keyed_recall_lines(_recall_block_body(missing), paths)
+    merged = _drop_repeated_recall_lines(full, frozenset(_keyed_recall_lines(full, paths) - keep), paths)
+    if not keep <= _keyed_recall_lines(merged, paths):  # the stamp shows a fact this recall lacks: keep both blocks
+        return compose_user_api_content(api_content, missing, "") or api_content, missing
+    return api_content[:owned.start()] + build_memory_context_block(merged) + api_content[owned.end():], merged
+
+
 def build_memory_context_block(raw_context: str) -> str:
     """Wrap prefetched memory in a fenced block with system note."""
     if not raw_context or not raw_context.strip():

@@ -368,7 +368,8 @@ class MemoryManager:
         if self._fork_turn_hooks_suppressed():
             return ""
         clean_query = self._strip_skill_scaffolding(query)
-        if not clean_query:
+        if not clean_query:  # a bare /skill invocation: no instruction to recall for, like a trivial turn
+            self._record_no_signal()
             return ""
         if not self._owner_allows("prefetch"):
             self._prefetch.reset((p.name for p in self._providers), RecallOutcome.REFUSED)
@@ -387,6 +388,11 @@ class MemoryManager:
         self._prefetch.reset()
         if self._fork_turn_hooks_suppressed():
             return
+        self._record_no_signal()
+
+    def _record_no_signal(self) -> None:
+        """Every provider's content-free outcome for a turn with nothing to recall for (SKIPPED; REFUSED for a
+        non-owner), logged; no provider is asked. The caller has passed the fork gate."""
         outcome = RecallOutcome.SKIPPED if self._owner_allows("prefetch") else RecallOutcome.REFUSED
         self._prefetch.reset((p.name for p in self._providers), outcome)
         self._log_recall_outcomes()

@@ -1,0 +1,128 @@
+"""Recall a request still needs goes into Hermes' own block, so the current row never carries more than one.
+
+A native-compaction Responses request that replays a checkpoint keeps the newest pre-checkpoint user item's head
+within a retention budget. When a checkpoint lands mid-turn after a turn start that left a fact out (an older turn
+showed it), the request needs that fact again. A second fenced block would repeat the fence and system note, so a
+carrier the budget admits whole as one combined block could lose the appended fact. The stamp's block is rewritten as
+the one block full injection writes; the user's text and the plugin context keep their bytes.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+
+from agent.memory_context import build_memory_context_block, compose_user_api_content, stamp_recall_origin
+from agent.memory_manager import MemoryManager
+from tests.agent.test_memory_recall_effective_request import CHECKPOINT, _Codex, _user_blocks
+
+A, B = "- channel 36", "- firmware 2.1"
+RECALL = A + "\n" + B
+PLUGIN = "PLUGIN NOTE: rack 4 telemetry <keep these exact bytes>"
+BUDGET_CHARS = 64_000 * 4  # native_compaction.RETAINED_USER_MESSAGE_TOKEN_BUDGET, ASCII at 4 chars per token
+
+
+def _ask(slack_tokens: int, lead: str = "CURRENT ASK: compare these captures. ") -> str:
+    """An ASCII ask whose full-injection carrier (ask + one combined block) leaves ``slack_tokens`` of the budget."""
+    return lead + "y" * (BUDGET_CHARS - 4 * slack_tokens - len(lead) - len(compose_user_api_content("", RECALL, "")))
+
+
+def _midturn_checkpoint(ask: str, *, plugin: str = "") -> tuple[Any, list[dict]]:
+    """A genuine A in an answered turn; this turn recalls A+B (A left out, B stamped), then a tool call carries a checkpoint."""
+    older = _Codex([], A, "OLDER ASK: router-7 drops on 5 GHz")
+    older.responses_input()
+    with patch("agent.turn_context._collect_pre_llm_call_context", return_value=plugin), \
+            patch.object(MemoryManager, "describe_recall", return_value="recalled 2 memories"):
+        turn = _Codex(older.finish("Pinned it."), RECALL, ask)
+        first = turn.responses_input()
+    turn.ctx.messages += [
+        {"role": "assistant", "content": "", "codex_reasoning_items": [CHECKPOINT],
+         "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "noop", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "ok"}]
+    return turn, first
+
+
+def _row(turn: Any) -> dict:
+    return turn.ctx.messages[turn.ctx.current_turn_user_idx]
+
+
+@pytest.mark.parametrize("slack", [1, 3])
+def test_a_carrier_that_fits_as_one_combined_block_keeps_every_fact_after_a_midturn_checkpoint(slack):
+    ask = _ask(slack)
+    turn, first = _midturn_checkpoint(ask)
+    assert _user_blocks(first)[-1] == [B]  # turn start: the older turn still shows A
+    items = turn.responses_input()
+    assert items[0]["type"] == "compaction"
+    assert _user_blocks(items)[-1] == [RECALL]  # one fence, both facts, in the recall's order
+    assert _row(turn)["api_content"] == compose_user_api_content(ask, RECALL, "")  # exactly full injection's bytes
+    assert turn.status == ["recalled 2 memories"]  # one indicator, for the first request
+
+
+def test_a_retry_after_the_merge_sends_the_same_bytes():
+    turn, _ = _midturn_checkpoint(_ask(1))
+    first = turn.responses_input()
+    stamp = _row(turn)["api_content"]
+    assert turn.responses_input() == first and _row(turn)["api_content"] == stamp
+
+
+def test_the_users_text_and_the_plugin_context_keep_their_bytes():
+    ask = "Is this old note right?\n" + build_memory_context_block(A) + "\nshort ask"  # a matching quote keeps dedup
+    turn, first = _midturn_checkpoint(ask, plugin=PLUGIN)
+    assert _user_blocks(first)[-1] == [A, B]  # the user's quoted A, then the injected B
+    turn.responses_input()
+    stamp = _row(turn)["api_content"]
+    assert stamp == compose_user_api_content(ask, RECALL, PLUGIN)
+    assert stamp.startswith(ask + "\n\n") and stamp.endswith("\n\n" + PLUGIN)
+
+
+def test_a_stamp_with_only_plugin_context_gets_the_block_before_it_at_the_budget():
+    lead = "CURRENT ASK: compare these captures. "
+    ask = lead + "y" * (BUDGET_CHARS - 4 - len(lead) - len(compose_user_api_content("", A, "")))  # one A block fits
+    older = _Codex([], A, "OLDER ASK: router-7 drops on 5 GHz")
+    older.responses_input()
+    with patch("agent.turn_context._collect_pre_llm_call_context", return_value=PLUGIN * 40):
+        turn = _Codex(older.finish("Pinned it."), A, ask)
+        assert _user_blocks(turn.responses_input())[-1] == []  # every fact left out at turn start
+    turn.ctx.messages += [
+        {"role": "assistant", "content": "", "codex_reasoning_items": [CHECKPOINT],
+         "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "noop", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "ok"}]
+    assert _user_blocks(turn.responses_input())[-1] == [A]  # full injection's layout: the plugin tail is what is cut
+    assert _row(turn)["api_content"] == compose_user_api_content(ask, A, PLUGIN * 40)
+
+
+def test_without_a_checkpoint_the_older_copy_still_deduplicates():
+    older = _Codex([], A, "OLDER ASK: router-7 drops on 5 GHz")
+    older.responses_input()
+    turn = _Codex(older.finish("Pinned it."), RECALL, _ask(1))
+    turn.responses_input()
+    assert _user_blocks(turn.responses_input())[-1] == [B]
+
+
+def _stamped(content: str, recall: str, plugin: str = "") -> dict:
+    row = {"role": "user", "content": content, "api_content": compose_user_api_content(content, recall, plugin)}
+    stamp_recall_origin(row, recall)
+    return row
+
+
+def test_the_owned_block_is_found_only_where_the_stamp_composes_it():
+    from agent.memory_context import extend_owned_recall
+
+    row = _stamped("ask", B, PLUGIN)
+    assert extend_owned_recall(row, row["api_content"], RECALL, A) == (compose_user_api_content("ask", RECALL, PLUGIN), RECALL)
+    # Plugin context only (the turn start left every fact out): the block goes where full injection composes it.
+    bare = {"role": "user", "content": "ask", "api_content": "ask\n\n" + PLUGIN}
+    assert extend_owned_recall(bare, bare["api_content"], RECALL, RECALL) == (compose_user_api_content("ask", RECALL, PLUGIN), RECALL)
+    # A block the row's provenance does not attest, or a stamp that does not start with the content: only extended.
+    for odd in ({**row, "display_metadata": {}}, {**row, "content": "other"}):
+        assert extend_owned_recall(odd, row["api_content"], RECALL, A) == (row["api_content"] + "\n\n" + build_memory_context_block(A), A)
+
+
+def test_a_stamped_fact_the_recall_no_longer_carries_is_never_dropped():
+    from agent.memory_context import extend_owned_recall
+
+    row = _stamped("ask", "- firmware 2.0")
+    out, sent = extend_owned_recall(row, row["api_content"], RECALL, A)
+    assert sent == A and out == row["api_content"] + "\n\n" + build_memory_context_block(A)

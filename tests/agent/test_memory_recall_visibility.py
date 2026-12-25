@@ -396,7 +396,7 @@ def test_a_multimodal_turn_keeps_its_full_recall_part_through_a_mid_turn_compact
     assert sum("firmware 2.1" in str(m["content"]) for m in wire) == 1
 
 
-def test_a_plugin_sidecar_is_kept_byte_for_byte_and_only_ever_extended():
+def test_a_plugin_sidecar_is_kept_byte_for_byte_and_other_bytes_only_ever_extended():
     prior = _prior_turn(CH36)
     ask2 = "router-7 still drops"
     plugin_stamp = compose_user_api_content(ask2, "", "PLUGIN-CTX")
@@ -410,9 +410,13 @@ def test_a_plugin_sidecar_is_kept_byte_for_byte_and_only_ever_extended():
         for _ in range(2):  # recall fully visible: the stamp goes out untouched and is never rewritten
             wire = _request_with_plugin(send, messages, 2, CH36, "PLUGIN-CTX")
             assert wire[-1]["content"] == stamp and row["api_content"] == stamp
-        # The earlier copy is compacted away mid-turn: the recall is appended after the stamp's bytes.
+        # The earlier copy is compacted away mid-turn: another writer's bytes are only extended; the plugin
+        # context keeps its bytes with the block where full injection composes it (before it, not after).
         wire = _request_with_plugin(send, [row], 0, CH36, "PLUGIN-CTX")
-        assert wire[-1]["content"].startswith(stamp) and "firmware 2.1" in wire[-1]["content"]
+        if stamp is plugin_stamp:
+            assert wire[-1]["content"] == compose_user_api_content(ask2, CH36, "PLUGIN-CTX")
+        else:
+            assert wire[-1]["content"].startswith(stamp) and "firmware 2.1" in wire[-1]["content"]
         assert row["api_content"] == wire[-1]["content"]
 
 
@@ -597,8 +601,8 @@ def test_a_turn_that_asks_no_provider_does_not_keep_the_last_turns_reasons():
         assert mgr.prefetch_all("what about router-7", session_id="s") == ""
     assert mgr.recall_outcomes() == {}
     mgr.prefetch_all("what about router-7", session_id="s")
-    assert mgr.prefetch_all("", session_id="s") == ""
-    assert mgr.recall_outcomes() == {}
+    assert mgr.prefetch_all("", session_id="s") == ""  # no query: nothing to recall for, recorded as skipped
+    assert mgr.recall_outcomes() == {"scripted": RecallOutcome.SKIPPED}
 
 
 # --- astra-169946-ba1c30e8-r2: provenance, hierarchy, first-request indicator, linear storage --------------

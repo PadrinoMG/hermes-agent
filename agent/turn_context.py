@@ -1897,15 +1897,14 @@ def build_api_messages(
         if msg is current_turn_message and msg.get("role") == "user":
             if isinstance(_api_content, str) and _api_content:
                 # Reuse the stamp so sidecar and wire cannot drift and every pass this turn sends identical
-                # bytes. Recall this projection needs that the stamp lacks (a same-turn compaction dropped
-                # the copy a turn-start suppression relied on) is APPENDED: the stamp's other bytes (plugin
-                # context, gateway notes, a persist override) are never recomposed away.
+                # bytes. Recall this projection needs that the stamp lacks (a same-turn compaction or checkpoint
+                # dropped the copy a turn-start suppression relied on) goes into the stamp's own block, one block
+                # as full injection writes it; the stamp's other bytes (user text, plugin context) are kept.
                 _missing = recall_state.missing_from([{"role": "user", "content": msg.get("content"), "api_content": _api_content,
                                                        "display_metadata": msg.get("display_metadata")}], turn_recall)
-                _extended = compose_user_api_content(_api_content, _missing, "") if _missing else None
-                if _extended is not None:
-                    _api_content = _extended
-                    _restamp_turn_row(agent, msg, _extended, _missing)  # refused: wire only; the next turn re-judges
+                if _missing:
+                    _api_content, _sent = memory_context.extend_owned_recall(msg, _api_content, ext_prefetch_cache, _missing)
+                    _restamp_turn_row(agent, msg, _api_content, _sent)  # refused: wire only; the next turn re-judges
                 api_msg["content"] = _api_content
             else:
                 # Callers that bypass the prologue stamping, or a row whose whole recall was left out at
