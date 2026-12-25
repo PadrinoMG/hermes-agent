@@ -297,7 +297,9 @@ a fact out, though any such block showing a different fact still makes earlier c
 includes a block quoted in the message being answered, which the request sends after every earlier
 copy. Visible means visible in the request that is sent: on a Codex Responses route that replays a
 native compaction checkpoint, only blocks after the newest checkpoint count, because older user rows
-are kept only within a retention budget.
+are kept only within a retention budget. When a later request of the turn needs a fact the turn start
+left out, it goes into the turn's own memory block, which is rewritten as the one block full injection would
+send; the user's text and plugin context keep their bytes.
 Nothing is injected when every fact and heading of the new block is already visible. A fact is only
 left out while it is still the latest word: if a later block shows a fact your provider no longer
 returns (a possible correction), the earlier facts are injected again, so a value that changes back
@@ -313,8 +315,8 @@ Each `prefetch_all()` records one content-free reason per provider, readable as
 (`Memory recall outcome: <provider>=<code>`): `recalled`, `no_match` (your `prefetch()` returned
 nothing), `truncated` (cut by the spill cap), `timed_out`, `skipped_stuck` (an earlier call is
 still running), `failed` (your `prefetch()` raised) or `refused` (the caller is not the agent your
-instance is bound to). A turn with no semantic signal ("thanks", "continue") asks no provider and
-logs `skipped`. A turn whose first request carries no recall the model lacks logs `already_visible`;
+instance is bound to). A turn with no semantic signal ("thanks", "continue", or a bare `/skill`
+invocation with no instruction) asks no provider and logs `skipped` (`refused` for a non-owner). A turn whose first request carries no recall the model lacks logs `already_visible`;
 otherwise the recall indicator is shown, once, as that request goes out.
 The line never carries the query, the recalled text or a count of what was left out.
 
